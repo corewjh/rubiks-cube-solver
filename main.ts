@@ -183,7 +183,7 @@ const NEXT2R = NEXT2.map((a) => a.slice().reverse());
 
 const T = {};
 function moveTable(corners, coord, size) {
-  const table = new Int32Array(size * 18);
+  const table = new Int16Array(size * 18);
   const cube = new Cube();
   const apply = corners ? 'cornerMultiply' : 'edgeMultiply';
   for (let i = 0; i < size; i++) {
@@ -235,13 +235,15 @@ function initTables() {
     }
   }
   const all = Array.from({ length: 18 }, (_, m) => m);
+  T.sliceChild = new Int16Array(N_SLICE1 * 18);
+  for (let sl = 0; sl < N_SLICE1; sl++) for (let m = 0; m < 18; m++) T.sliceChild[sl * 18 + m] = (T.FRtoBR[sl * 432 + m] / 24) | 0;
   T.sliceTwist = pruneTable(N_SLICE1 * N_TWIST, all, (i, m) => {
     const s = i % N_SLICE1, tw = (i / N_SLICE1) | 0;
-    return T.twist[tw * 18 + m] * N_SLICE1 + ((T.FRtoBR[s * 24 * 18 + m] / 24) | 0);
+    return T.twist[tw * 18 + m] * N_SLICE1 + T.sliceChild[s * 18 + m];
   });
   T.sliceFlip = pruneTable(N_SLICE1 * N_FLIP, all, (i, m) => {
     const s = i % N_SLICE1, fl = (i / N_SLICE1) | 0;
-    return T.flip[fl * 18 + m] * N_SLICE1 + ((T.FRtoBR[s * 24 * 18 + m] / 24) | 0);
+    return T.flip[fl * 18 + m] * N_SLICE1 + T.sliceChild[s * 18 + m];
   });
   T.sliceURFtoDLFParity = pruneTable(N_SLICE2 * N_URFtoDLF * 2, MOVES2, (i, m) => {
     const par = i % 2, s = ((i / 2) | 0) % N_SLICE2, c = ((i / 2 / N_SLICE2) | 0);
@@ -257,28 +259,34 @@ function initTables() {
 // Two-phase search. Returns the shortest solution found within maxLength
 // moves and `nodes` search nodes; with `first` it stops at the first solution.
 // `reversed` runs the same search with the move order reversed.
-function solve(cube, { maxLength = 22, nodes = Infinity, first = false, reversed = false } = {}) {
+function solve(cube, { maxLength = 22, nodes = Infinity, first = false, reversed = false, d1min = 0 } = {}) {
   initTables();
   const flip0 = COORD.flip.get(cube), twist0 = COORD.twist.get(cube);
   const frtobr0 = COORD.FRtoBR.get(cube), slice0 = (frtobr0 / 24) | 0, parity0 = cornerParity(cube);
   const urftodlf0 = COORD.URFtoDLF.get(cube), urtoul0 = COORD.URtoUL.get(cube), ubtodf0 = COORD.UBtoDF.get(cube);
   const n1 = reversed ? NEXT1R : NEXT1, n2 = reversed ? NEXT2R : NEXT2;
+  const flipT = T.flip, twistT = T.twist, sliceChildT = T.sliceChild;
+  const sliceFlipT = T.sliceFlip, sliceTwistT = T.sliceTwist;
   const path = new Int8Array(64);
   let best = null, bestLen = maxLength + 1, spent = 0, stop = false;
+  let bestD1 = -1, bestD2 = -1;
   const dist1 = (fl, tw, sl) => Math.max(T.sliceFlip[N_SLICE1 * fl + sl], T.sliceTwist[N_SLICE1 * tw + sl]);
   const dist2 = (utd, ufd, fr, par) => Math.max(
     T.sliceURtoDFParity[(N_SLICE2 * utd + fr) * 2 + par],
     T.sliceURFtoDLFParity[(N_SLICE2 * ufd + fr) * 2 + par],
   );
-  function phase2(depth, togo, utd, ufd, fr, par, last) {
+  function phase2(depth, togo, utd, ufd, fr, par, last, dist) {
     if (++spent > nodes) { stop = true; return false; }
-    if (togo === 0) return dist2(utd, ufd, fr, par) === 0;
-    if (dist2(utd, ufd, fr, par) > togo) return false;
+    if (togo === 0) return dist === 0;
+    if (dist > togo) return false;
     const next = n2[last];
+    const b1 = utd * 18, b2 = ufd * 18, b3 = fr * 18;
     for (let k = 0; k < next.length; k++) {
       const m = next[k];
+      const a = T.URtoDF[b1 + m], b = T.URFtoDLF[b2 + m], c = T.FRtoBR[b3 + m], np = PARITY_MOVE[par][m];
+      if (dist2(a, b, c, np) > togo - 1) continue;
       path[depth] = m;
-      if (phase2(depth + 1, togo - 1, T.URtoDF[utd * 18 + m], T.URFtoDLF[ufd * 18 + m], T.FRtoBR[fr * 18 + m], PARITY_MOVE[par][m], (m / 3) | 0)) return true;
+      if (phase2(depth + 1, togo - 1, a, b, c, np, (m / 3) | 0, dist2(a, b, c, np))) return true;
       if (stop) return false;
     }
     return false;
@@ -294,32 +302,40 @@ function solve(cube, { maxLength = 22, nodes = Infinity, first = false, reversed
     const last = d1 === 0 ? 6 : (path[d1 - 1] / 3) | 0;
     const d2min = dist2(utd, ufd, fr, par);
     for (let d2 = d2min; d1 + d2 < bestLen; d2++) {
-      if (phase2(d1, d2, utd, ufd, fr, par, last)) {
+      if (phase2(d1, d2, utd, ufd, fr, par, last, d2min)) {
         best = Array.from(path.subarray(0, d1 + d2));
-        bestLen = d1 + d2;
+        bestLen = d1 + d2; bestD1 = d1; bestD2 = d2;
         if (first) stop = true;
         return;
       }
       if (stop) return;
     }
   }
-  function phase1(depth, togo, fl, tw, sl, last) {
+  function phase1(depth, togo, fl, tw, sl, last, dist) {
     if (++spent > nodes) { stop = true; return; }
     if (togo === 0) {
-      if (dist1(fl, tw, sl) === 0 && (depth === 0 || !IN2[path[depth - 1]])) startPhase2(depth);
+      if (dist === 0 && (depth === 0 || !IN2[path[depth - 1]])) startPhase2(depth);
       return;
     }
-    if (dist1(fl, tw, sl) > togo) return;
+    if (dist > togo) return;
     const next = n1[last];
+    const b1 = fl * 18, b2 = tw * 18, b3 = sl * 18;
+    const lim = togo - 1;
     for (let k = 0; k < next.length; k++) {
       const m = next[k];
+      const cfl = flipT[b1 + m], ctw = twistT[b2 + m], csl = sliceChildT[b3 + m];
+      const a = sliceFlipT[N_SLICE1 * cfl + csl];
+      if (a > lim) continue;
+      const b = sliceTwistT[N_SLICE1 * ctw + csl];
+      if (b > lim) continue;
+      const cd = a > b ? a : b;
       path[depth] = m;
-      phase1(depth + 1, togo - 1, T.flip[fl * 18 + m], T.twist[tw * 18 + m], (T.FRtoBR[sl * 24 * 18 + m] / 24) | 0, (m / 3) | 0);
+      phase1(depth + 1, togo - 1, cfl, ctw, csl, (m / 3) | 0, cd);
       if (stop) return;
     }
   }
-  for (let d1 = 0; d1 < bestLen && !stop; d1++) phase1(0, d1, flip0, twist0, slice0, 6);
-  return { moves: best, nodes: Math.min(spent, nodes) };
+  for (let d1 = d1min; d1 < bestLen && !stop; d1++) phase1(0, d1, flip0, twist0, slice0, 6, dist1(flip0, twist0, slice0));
+  return { moves: best, nodes: Math.min(spent, nodes), d1: bestD1, d2: bestD2 };
 }
 
 // Solve one cube: safe fallback first, then node-budgeted improvement passes.
@@ -331,12 +347,9 @@ function solveCube(cube) {
     best = retry.moves;
     if (best === null) return [];
   }
-  const imp1 = solve(cube, { maxLength: best.length - 1, nodes: 15000000 });
+  const d1star = first.moves ? first.d1 : 0;
+  const imp1 = solve(cube, { maxLength: best.length - 1, nodes: 6000000, d1min: d1star });
   if (imp1.moves !== null) best = imp1.moves;
-  if (best.length >= 20) {
-    const imp2 = solve(cube, { maxLength: best.length - 1, nodes: 20000000, reversed: true });
-    if (imp2.moves !== null) best = imp2.moves;
-  }
   return best;
 }
 
